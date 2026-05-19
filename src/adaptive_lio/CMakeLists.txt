@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.18)
 project(adaptive_lio)
 
 # Build type
@@ -9,6 +9,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -pthread -fexceptions")
+
+option(ADAPTIVE_LIO_USE_CUDA "Build optional CUDA acceleration for Jetson/NVIDIA GPUs" OFF)
+set(ADAPTIVE_LIO_CUDA_ARCH "87" CACHE STRING "CUDA architecture for Jetson Orin (87)")
 
 # ========================
 # ROS2 dependencies
@@ -40,6 +43,17 @@ find_package(Glog REQUIRED)
 find_package(OpenMP QUIET)
 find_package(CSparse REQUIRED)
 find_package(Cholmod REQUIRED)
+
+set(adaptive_lio_cuda_libs)
+if(ADAPTIVE_LIO_USE_CUDA)
+  if(NOT CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES ${ADAPTIVE_LIO_CUDA_ARCH} CACHE STRING "CUDA architectures" FORCE)
+  endif()
+  include(cmake/AdaptiveLioCuda.cmake)
+  add_subdirectory(src/cuda)
+  add_compile_definitions(ADAPTIVE_LIO_USE_CUDA=1)
+  list(APPEND adaptive_lio_cuda_libs adaptive_lio.cuda)
+endif()
 
 if(OpenMP_FOUND)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
@@ -117,6 +131,7 @@ set(third_party_libs
 add_library(${PROJECT_NAME}.common
   src/common/timer/timer.cc
   src/common/utility.cpp
+  src/common/cuda_backend.cpp
   src/common/utils_trans.cpp
   src/common/utils.cpp
   src/common/global_flags.cc
@@ -125,6 +140,7 @@ add_library(${PROJECT_NAME}.common
 )
 target_link_libraries(${PROJECT_NAME}.common
   ${third_party_libs}
+  ${adaptive_lio_cuda_libs}
 )
 
 # --- algo ---

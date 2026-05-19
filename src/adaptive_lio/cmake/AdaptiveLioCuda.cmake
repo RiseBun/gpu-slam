@@ -1,0 +1,15 @@
+enable_language(CUDA)
+find_package(CUDAToolkit REQUIRED)
+
+set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_EXTENSIONS OFF)
+
+if(NOT CMAKE_CUDA_ARCHITECTURES)
+  set(CMAKE_CUDA_ARCHITECTURES 87 CACHE STRING "CUDA architectures (Jetson Orin=87)" FORCE)
+endif()
+
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+message(STATUS "Adaptive-LIO CUDA acceleration enabled")
+message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")

@@ -135,6 +135,26 @@ echo "source ~/slam-mid360-volita/install/setup.bash" >> ~/.bashrc
 source ~/.bashrc
 ```
 
+### 可选：Jetson Orin NX CUDA 加速版
+
+在 Jetson Orin NX / JetPack 6 上可启用 CUDA 加速路径。该模式默认关闭，不影响普通 CPU 编译；启用后会优先把体素降采样、地图保存/合并降采样、关键点批量坐标变换放到 GPU 上执行，Ceres 优化、ICP 邻域搜索、ESKF 和 ROS2 通信仍保持 CPU。
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/livox_ws/install/setup.bash
+cd ~/slam-mid360-volita
+
+colcon build --symlink-install --packages-select adaptive_lio \
+  --cmake-args \
+    -DADAPTIVE_LIO_USE_CUDA=ON \
+    -DCMAKE_CUDA_ARCHITECTURES=87 \
+    -DCMAKE_BUILD_TYPE=Release
+
+source install/setup.bash
+```
+
+> `87` 是 Jetson Orin 系列的 CUDA 架构。若未使用 `-DADAPTIVE_LIO_USE_CUDA=ON` 编译，运行时即使传入 `--cuda` 也会自动回退 CPU。
+
 ---
 
 ## 快速开始
@@ -155,6 +175,9 @@ cd ~/slam-mid360-volita/src/adaptive_lio/bash
 
 # Orin NX 优化模式
 ./run_slam.sh --orin --no-rviz --bag /path/to/rosbag
+
+# Orin NX + CUDA 加速模式（需 CUDA 版编译）
+./run_slam.sh --orin --cuda --no-rviz --bag /path/to/rosbag
 
 # 实时建图（自动启动 Livox 驱动）
 ./run_slam.sh --orin --driver --no-rviz --map-path ~/map
@@ -177,6 +200,7 @@ cd ~/slam-mid360-volita/src/adaptive_lio/bash
 | `--no-rviz` | 不启动 RViz2 |
 | `--orin` | 使用 Orin NX 优化配置（16GB） |
 | `--orin-nano` | 使用 Orin Nano 极限优化配置（8GB/低内存设备） |
+| `--cuda` | 启用 CUDA 加速路径（需 CUDA 版编译，失败自动回退 CPU） |
 | `--driver` | 启动 Livox MID360 驱动（实时建图时需要） |
 | `--dense [VOXEL]` | Dense 模式（可选体素大小，见下文） |
 | `--record-bag [PATH]` | 录制 rosbag（可选指定保存目录，默认当前目录） |
@@ -280,9 +304,47 @@ common:
 # 实时建图（自动启动 Livox 驱动）
 ./run_slam.sh --orin --driver --no-rviz --map-path ~/map
 
+# CUDA 加速版（需按上文 CUDA 方式编译）
+./run_slam.sh --orin --cuda --driver --no-rviz --map-path ~/map
+
 # Dense 模式 + Orin NX
 ./run_slam.sh --orin --dense 0.02 --driver --no-rviz --map-path ~/map
 ```
+
+#### CUDA 加速范围
+
+CUDA 模式当前采用“实用优先”的混合计算路径：
+
+| 模块 | CUDA 状态 | 说明 |
+|------|-----------|------|
+| 点云体素降采样 | GPU | `sub_sample_frame` / `subSampleFrame` / `grid_sampling` 优先走 CUDA |
+| 地图保存/合并降采样 | GPU | `safeVoxelDownsample` 优先走 CUDA，覆盖 sparse/dense map 合并 |
+| 批量点坐标变换 | GPU | `optimize()` 中关键点变换、`map_incremental()` 中世界坐标变换 |
+| ICP 邻域搜索 | CPU | 当前 `tsl::robin_map` + 小堆结构不适合直接搬到 GPU |
+| Ceres 优化 | CPU | 保持数值稳定性和现有残差构建流程 |
+
+运行时可通过 `--cuda` 开启，或通过环境变量控制：
+
+```bash
+# 强制请求 CUDA
+export ADAPTIVE_LIO_USE_CUDA=1
+
+# 单独控制降采样/点变换
+export ADAPTIVE_LIO_CUDA_VOXEL=1
+export ADAPTIVE_LIO_CUDA_TRANSFORM=1
+
+# 强制 CPU 路径，便于 A/B 对比
+export ADAPTIVE_LIO_USE_CUDA=0
+```
+
+建议用同一个 rosbag 分别跑 CPU 和 CUDA：
+
+```bash
+./run_slam.sh --orin --no-rviz --bag /path/to/bag --map-path ~/map_cpu
+./run_slam.sh --orin --cuda --no-rviz --bag /path/to/bag --map-path ~/map_cuda
+```
+
+对比日志中的 `laser ds`、`poseEstimate`、`map update`、`pub cloud` 和总 `frame_ms`，同时用 `tegrastats` 观察 GPU/内存/功耗。
 
 #### Orin NX 配置优化项
 

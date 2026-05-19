@@ -43,6 +43,7 @@
 #include <filesystem>
 
 #include "common/utility.h"
+#include "common/cuda_backend.hpp"
 #include "preprocess/cloud_convert/cloud_convert2.h"
 #include "lio/lidarodom.h"
 #include "tools/saveTrajectory.hpp"
@@ -104,6 +105,41 @@ public:
     {
         if (!input || input->empty())
             return false;
+
+        if (adaptive_lio::cuda_backend::useVoxelDownsample())
+        {
+            std::vector<adaptive_lio::cuda_backend::PointXYZI> cuda_input;
+            cuda_input.reserve(input->size());
+            for (const auto &pt : input->points)
+            {
+                adaptive_lio::cuda_backend::PointXYZI cuda_pt;
+                cuda_pt.x = pt.x;
+                cuda_pt.y = pt.y;
+                cuda_pt.z = pt.z;
+                cuda_pt.intensity = pt.intensity;
+                cuda_input.push_back(cuda_pt);
+            }
+
+            std::vector<adaptive_lio::cuda_backend::PointXYZI> cuda_output;
+            if (adaptive_lio::cuda_backend::voxelDownsample(cuda_input, cuda_output, leaf_size))
+            {
+                output->clear();
+                output->reserve(cuda_output.size());
+                for (const auto &pt : cuda_output)
+                {
+                    pcl::PointXYZI pcl_pt;
+                    pcl_pt.x = pt.x;
+                    pcl_pt.y = pt.y;
+                    pcl_pt.z = pt.z;
+                    pcl_pt.intensity = pt.intensity;
+                    output->points.push_back(pcl_pt);
+                }
+                output->width = output->size();
+                output->height = 1;
+                output->is_dense = true;
+                return true;
+            }
+        }
 
         output->clear();
         output->reserve(input->size() / 4);  // rough estimate

@@ -1,9 +1,11 @@
 #include "common/config.hpp"
+#include "common/cuda_backend.hpp"
 #include "lidarodom.h"
 
 #include <fstream>
 #include <unistd.h>
 #include <iomanip>
+#include <cstdlib>
 
 namespace zjloc
 {
@@ -17,6 +19,77 @@ namespace zjloc
           statm >> pages >> rss_pages;
           long page_size = sysconf(_SC_PAGESIZE);
           return rss_pages * page_size / (1024.0 * 1024.0);
+     }
+
+     static adaptive_lio::cuda_backend::TransformParams makeCudaTransformParams(
+         const Eigen::Quaterniond &begin_quat, const Eigen::Quaterniond &end_quat,
+         const Eigen::Vector3d &begin_t, const Eigen::Vector3d &end_t,
+         const Eigen::Matrix3d &r_imu_lidar, const Eigen::Vector3d &t_imu_lidar,
+         bool use_ct)
+     {
+          adaptive_lio::cuda_backend::TransformParams params;
+          Eigen::Quaterniond normalized_begin = begin_quat.normalized();
+          Eigen::Quaterniond normalized_end = end_quat.normalized();
+
+          params.begin_q_w = normalized_begin.w();
+          params.begin_q_x = normalized_begin.x();
+          params.begin_q_y = normalized_begin.y();
+          params.begin_q_z = normalized_begin.z();
+          params.end_q_w = normalized_end.w();
+          params.end_q_x = normalized_end.x();
+          params.end_q_y = normalized_end.y();
+          params.end_q_z = normalized_end.z();
+
+          for (int i = 0; i < 3; ++i)
+          {
+               params.begin_t[i] = begin_t[i];
+               params.end_t[i] = end_t[i];
+               params.t_imu_lidar[i] = t_imu_lidar[i];
+               for (int j = 0; j < 3; ++j)
+                    params.r_imu_lidar[i * 3 + j] = r_imu_lidar(i, j);
+          }
+          params.use_ct = use_ct;
+          return params;
+     }
+
+     static bool transformPointsWithCuda(std::vector<point3D> &points,
+                                         const Eigen::Quaterniond &begin_quat,
+                                         const Eigen::Quaterniond &end_quat,
+                                         const Eigen::Vector3d &begin_t,
+                                         const Eigen::Vector3d &end_t,
+                                         const Eigen::Matrix3d &r_imu_lidar,
+                                         const Eigen::Vector3d &t_imu_lidar,
+                                         bool use_ct)
+     {
+          if (points.empty())
+               return false;
+          if (!adaptive_lio::cuda_backend::usePointTransform())
+               return false;
+
+          std::vector<adaptive_lio::cuda_backend::TransformPoint> cuda_points;
+          cuda_points.reserve(points.size());
+          for (const auto &point : points)
+          {
+               adaptive_lio::cuda_backend::TransformPoint cuda_point;
+               cuda_point.raw_x = point.raw_point.x();
+               cuda_point.raw_y = point.raw_point.y();
+               cuda_point.raw_z = point.raw_point.z();
+               cuda_point.alpha_time = point.alpha_time;
+               cuda_points.push_back(cuda_point);
+          }
+
+          auto params = makeCudaTransformParams(begin_quat, end_quat, begin_t, end_t,
+                                                r_imu_lidar, t_imu_lidar, use_ct);
+          if (!adaptive_lio::cuda_backend::transformPoints(cuda_points, params))
+               return false;
+
+          for (size_t i = 0; i < points.size(); ++i)
+          {
+               points[i].point = Eigen::Vector3d(cuda_points[i].point_x,
+                                                 cuda_points[i].point_y,
+                                                 cuda_points[i].point_z);
+          }
+          return true;
      }
 
      lidarodom_m::lidarodom_m(/* args */)
@@ -120,6 +193,54 @@ namespace zjloc
                OPTION_CLAUSE(odometry_node, options_, thres_translation_norm, double);
                OPTION_CLAUSE(odometry_node, options_, satu_acc, double);
                OPTION_CLAUSE(odometry_node, options_, satu_gyro, double);
+          }
+
+          bool prefer_cuda = false;
+          bool cuda_voxel_downsample = false;
+          bool cuda_point_transform = false;
+          if (yaml["compute"])
+          {
+               auto compute_node = yaml["compute"];
+               if (compute_node["use_cuda"])
+                    prefer_cuda = compute_node["use_cuda"].as<bool>();
+               if (compute_node["cuda_voxel_downsample"])
+                    cuda_voxel_downsample = compute_node["cuda_voxel_downsample"].as<bool>();
+               if (compute_node["cuda_point_transform"])
+                    cuda_point_transform = compute_node["cuda_point_transform"].as<bool>();
+          }
+
+          const char *cuda_env = std::getenv("ADAPTIVE_LIO_USE_CUDA");
+          if (cuda_env != nullptr && std::string(cuda_env) == "1")
+          {
+               prefer_cuda = true;
+               cuda_voxel_downsample = true;
+               cuda_point_transform = true;
+          }
+          else if (cuda_env != nullptr && std::string(cuda_env) == "0")
+          {
+               prefer_cuda = false;
+               cuda_voxel_downsample = false;
+               cuda_point_transform = false;
+          }
+
+          const char *cuda_voxel_env = std::getenv("ADAPTIVE_LIO_CUDA_VOXEL");
+          if (cuda_voxel_env != nullptr)
+               cuda_voxel_downsample = std::string(cuda_voxel_env) == "1";
+          const char *cuda_transform_env = std::getenv("ADAPTIVE_LIO_CUDA_TRANSFORM");
+          if (cuda_transform_env != nullptr)
+               cuda_point_transform = std::string(cuda_transform_env) == "1";
+
+          adaptive_lio::cuda_backend::configure(prefer_cuda, cuda_voxel_downsample, cuda_point_transform);
+          if (prefer_cuda)
+          {
+               LOG(WARNING) << "CUDA requested: compiled="
+                            << adaptive_lio::cuda_backend::compiledWithCuda()
+                            << ", runtime_available="
+                            << adaptive_lio::cuda_backend::runtimeAvailable()
+                            << ", voxel_downsample="
+                            << adaptive_lio::cuda_backend::useVoxelDownsample()
+                            << ", point_transform="
+                            << adaptive_lio::cuda_backend::usePointTransform();
           }
      }
 
@@ -515,12 +636,18 @@ namespace zjloc
 
           auto transformKeypoints = [&](std::vector<point3D> &point_frame)
           {
+               const bool use_ct = options_.point_to_plane_with_distortion ||
+                                   options_.icpmodel == IcpModel::CT_POINT_TO_PLANE;
+               if (transformPointsWithCuda(point_frame, begin_quat, end_quat,
+                                           begin_t, end_t, R_imu_lidar,
+                                           t_imu_lidar, use_ct))
+                    return;
+
                Eigen::Matrix3d R;
                Eigen::Vector3d t;
                for (auto &keypoint : point_frame)
                {
-                    if (options_.point_to_plane_with_distortion ||
-                        options_.icpmodel == IcpModel::CT_POINT_TO_PLANE)
+                    if (use_ct)
                     {
                          double alpha_time = keypoint.alpha_time;
 
@@ -1203,26 +1330,33 @@ namespace zjloc
           if (!use_ct)
                R_end = end_quat.normalized().toRotationMatrix();
 
+          const bool transformed_on_cuda = transformPointsWithCuda(
+              p_frame->point_surf, begin_quat, end_quat, begin_t, end_t,
+              R_imu_lidar, t_imu_lidar, use_ct);
+
           //   only surf
           for (auto &point : p_frame->point_surf)
           {
-               Eigen::Matrix3d R;
-               Eigen::Vector3d t;
+               if (!transformed_on_cuda)
+               {
+                    Eigen::Matrix3d R;
+                    Eigen::Vector3d t;
 
-               if (use_ct)
-               {
-                    double alpha_time = point.alpha_time;
-                    Eigen::Quaterniond q = begin_quat.slerp(alpha_time, end_quat);
-                    q.normalize();
-                    R = q.toRotationMatrix();
-                    t = (1.0 - alpha_time) * begin_t + alpha_time * end_t;
+                    if (use_ct)
+                    {
+                         double alpha_time = point.alpha_time;
+                         Eigen::Quaterniond q = begin_quat.slerp(alpha_time, end_quat);
+                         q.normalize();
+                         R = q.toRotationMatrix();
+                         t = (1.0 - alpha_time) * begin_t + alpha_time * end_t;
+                    }
+                    else
+                    {
+                         R = R_end;
+                         t = end_t;
+                    }
+                    point.point = R * (TIL_ * point.raw_point) + t;
                }
-               else
-               {
-                    R = R_end;
-                    t = end_t;
-               }
-               point.point = R * (TIL_ * point.raw_point) + t;
 
                addPointToMap(voxel_map, point.point, point.intensity,
                              options_.size_voxel_map, options_.max_num_points_in_voxel,

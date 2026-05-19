@@ -1,4 +1,43 @@
 #include "utility.h"
+#include "common/cuda_backend.hpp"
+
+namespace
+{
+bool cudaSubsampleFrame(std::vector<point3D> &frame, double size_voxel)
+{
+     if (frame.empty() || size_voxel <= 0.0)
+          return false;
+     if (!adaptive_lio::cuda_backend::useVoxelDownsample())
+          return false;
+
+     std::vector<adaptive_lio::cuda_backend::PointXYZI> cuda_points;
+     cuda_points.reserve(frame.size());
+     for (const auto &point : frame)
+     {
+          adaptive_lio::cuda_backend::PointXYZI cuda_point;
+          cuda_point.x = static_cast<float>(point.point.x());
+          cuda_point.y = static_cast<float>(point.point.y());
+          cuda_point.z = static_cast<float>(point.point.z());
+          cuda_point.intensity = static_cast<float>(point.intensity);
+          cuda_points.push_back(cuda_point);
+     }
+
+     std::vector<int> indices;
+     if (!adaptive_lio::cuda_backend::voxelDownsampleIndices(cuda_points, indices,
+                                                             static_cast<float>(size_voxel)))
+          return false;
+
+     std::vector<point3D> sampled;
+     sampled.reserve(indices.size());
+     for (int index : indices)
+     {
+          if (index >= 0 && static_cast<size_t>(index) < frame.size())
+               sampled.push_back(frame[static_cast<size_t>(index)]);
+     }
+     frame.swap(sampled);
+     return true;
+}
+} // namespace
 
 double AngularDistance(const Eigen::Matrix3d &rota, const Eigen::Matrix3d &rotb)
 {
@@ -33,6 +72,9 @@ double AngularDistance(const Eigen::Quaterniond &q_a, const Eigen::Quaterniond &
 
 void sub_sample_frame(std::vector<point3D> &frame, double size_voxel)
 {
+     if (cudaSubsampleFrame(frame, size_voxel))
+          return;
+
      tsl::robin_map<voxel, point3D> grid;
      grid.reserve(size_t(frame.size() / 4.));
      voxel vox;
@@ -61,6 +103,9 @@ void grid_sampling(const std::vector<point3D> &frame, std::vector<point3D> &keyp
 
 void subSampleFrame(std::vector<point3D> &frame, double size_voxel)
 {
+     if (cudaSubsampleFrame(frame, size_voxel))
+          return;
+
      std::tr1::unordered_map<voxel, std::vector<point3D>, std::hash<voxel>> grid;
      for (int i = 0; i < (int)frame.size(); i++)
      {

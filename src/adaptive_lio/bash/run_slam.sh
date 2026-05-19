@@ -10,6 +10,7 @@
 #   --no-rviz       不启动 RViz2
 #   --orin          使用 Orin NX 优化配置 (16GB)
 #   --orin-nano     使用 Orin Nano 极限优化配置 (8GB/低内存设备)
+#   --cuda          启用 CUDA 加速路径 (需编译时 -DADAPTIVE_LIO_USE_CUDA=ON)
 #   --driver        启动 Livox MID360 驱动 (实时模式需要)
 #   --record-bag [PATH]  录制 rosbag (可选指定保存目录，默认当前目录)
 #   --dense [VOXEL]   启用 dense_map_mode（全分辨率PCD输出，无降采样）
@@ -26,6 +27,7 @@
 #   ./run_slam.sh --rviz --map-path /tmp/my_map/
 #   ./run_slam.sh --orin --no-rviz --bag /path/to/data.db3 --rate 2.0
 #   ./run_slam.sh --orin --driver --no-rviz --map-path ~/map  # 实时建图
+#   ./run_slam.sh --orin --cuda --driver --no-rviz --map-path ~/map  # Orin CUDA加速
 #   ./run_slam.sh --orin-nano --driver --no-rviz              # Nano 实时建图
 #   ./run_slam.sh --driver --record-bag ~/bags --map-path ~/map  # 建图+录包
 #   ./run_slam.sh --orin --driver --dense --no-rviz             # 全分辨率PCD（不降采样）
@@ -46,6 +48,7 @@ BAG_PATH=""
 BAG_RATE="1.0"
 USE_ORIN=false
 USE_ORIN_NANO=false
+USE_CUDA=false
 USE_DRIVER=false
 USE_DENSE=false
 DENSE_VOXEL=""
@@ -88,6 +91,7 @@ show_help() {
     echo "  --no-rviz           不启动 RViz2"
     echo "  --orin              使用 Orin NX 优化配置 (16GB)"
     echo "  --orin-nano         使用 Orin Nano 极限优化配置 (8GB/低内存)"
+    echo "  --cuda              启用 CUDA 加速路径 (需 CUDA 版编译)"
     echo "  --driver            启动 Livox MID360 驱动 (实时模式需要)"
     echo "  --dense             启用 dense_map_mode (全分辨率PCD输出)"
     echo "  --record-bag [PATH] 录制 rosbag (可选指定保存目录，默认当前目录)"
@@ -101,6 +105,7 @@ show_help() {
     echo "  $0 --rviz"
     echo "  $0 --orin --no-rviz --bag /path/to/rosbag --rate 1.5"
     echo "  $0 --orin --driver --no-rviz --map-path ~/map  # 实时建图"
+    echo "  $0 --orin --cuda --driver --no-rviz --map-path ~/map  # Orin CUDA加速"
     echo "  $0 --orin-nano --driver --no-rviz              # Nano 实时建图"
     echo "  $0 --driver --record-bag ~/bags --map-path ~/map  # 建图+录包"
     echo "  $0 --config /path/to/custom.yaml --map-path /tmp/slam_output/"
@@ -123,6 +128,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --orin-nano)
             USE_ORIN_NANO=true
+            shift
+            ;;
+        --cuda)
+            USE_CUDA=true
             shift
             ;;
         --driver)
@@ -349,6 +358,12 @@ start_slam_node() {
     
     # 设置配置文件环境变量
     export ADAPTIVE_LIO_CONFIG="$CONFIG_FILE"
+    if [[ "$USE_CUDA" == true ]]; then
+        export ADAPTIVE_LIO_USE_CUDA=1
+        log_info "CUDA 加速已请求 (若未使用 CUDA 版编译或无 GPU，节点会自动回退 CPU)"
+    else
+        export ADAPTIVE_LIO_USE_CUDA=0
+    fi
     
     # dense 模式：通过环境变量启用 (比 sed 修改 YAML 更可靠)
     if [[ "$USE_DENSE" == true ]]; then
@@ -444,6 +459,7 @@ show_status() {
     echo -e "  配置文件:   $(basename $CONFIG_FILE)"
     [[ "$USE_ORIN" == true ]] && echo -e "  模式:       ${YELLOW}Orin NX 优化模式${NC}"
     [[ "$USE_ORIN_NANO" == true ]] && echo -e "  模式:       ${YELLOW}Orin Nano 极限优化模式${NC}"
+    echo -e "  CUDA加速:   $([ "$USE_CUDA" == true ] && echo "${GREEN}启用${NC}" || echo "禁用")"
     echo -e "  Livox驱动:  $([ "$USE_DRIVER" == true ] && echo "启用" || echo "禁用")"
     echo -e "  RViz2:      $([ "$USE_RVIZ" == true ] && echo "启用" || echo "禁用")"
     if [[ "$USE_DENSE" == true ]]; then

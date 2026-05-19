@@ -46,6 +46,11 @@ map_options:
 
 delay_time: 0.2
 
+compute:
+  use_cuda: true
+  cuda_voxel_downsample: true
+  cuda_point_transform: true
+
 odometry:
   surf_res: 0.6            # 0.5 → 0.6，降低表面采样密度
   log_print: false
