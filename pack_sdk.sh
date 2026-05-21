@@ -270,6 +270,7 @@ cat > "$OUTPUT_DIR/run.sh" << 'RUNSCRIPT_EOF'
 #   --rviz / --no-rviz      启用/禁用 RViz2 可视化 (默认启用)
 #   --orin                  Orin NX 优化配置 (16GB)
 #   --orin-nano             Orin Nano 极限优化配置 (8GB)
+#   --cuda / --no-cuda      启用/禁用 CUDA 加速路径 (需 CUDA 版编译)
 #   --driver                启动 Livox MID360 驱动
 #   --record-bag [PATH]     录制 rosbag
 #   --config FILE           使用自定义配置文件
@@ -294,6 +295,7 @@ BAG_PATH=""
 BAG_RATE="1.0"
 USE_ORIN=false
 USE_ORIN_NANO=false
+USE_CUDA=false
 USE_DRIVER=false
 USE_DENSE=false
 DENSE_VOXEL=""
@@ -332,6 +334,8 @@ show_help() {
     echo "  --no-rviz           不启动 RViz2"
     echo "  --orin              使用 Orin NX 优化配置 (16GB)"
     echo "  --orin-nano         使用 Orin Nano 极限优化配置 (8GB/低内存)"
+    echo "  --cuda              启用 CUDA 加速路径 (需 CUDA 版编译)"
+    echo "  --no-cuda           禁用 CUDA 加速路径 (默认)"
     echo "  --driver            启动 Livox MID360 驱动 (实时模式需要)"
     echo "  --dense [VOXEL]     启用 dense_map_mode (全分辨率PCD输出)"
     echo "  --record-bag [PATH] 录制 rosbag (可选指定保存目录)"
@@ -343,6 +347,7 @@ show_help() {
     echo ""
     echo "示例:"
     echo "  $0 --orin --driver --no-rviz --map-path ~/map"
+    echo "  $0 --orin --cuda --driver --no-rviz --map-path ~/map"
     echo "  $0 --orin-nano --driver --no-rviz --map-path ~/map"
     echo "  $0 --bag /path/to/rosbag --rate 1.5"
     echo "  $0 --driver --record-bag ~/bags --map-path ~/map"
@@ -356,6 +361,8 @@ while [[ $# -gt 0 ]]; do
         --no-rviz)      USE_RVIZ=false; shift ;;
         --orin)         USE_ORIN=true; shift ;;
         --orin-nano)    USE_ORIN_NANO=true; shift ;;
+        --cuda)         USE_CUDA=true; shift ;;
+        --no-cuda)      USE_CUDA=false; shift ;;
         --driver)       USE_DRIVER=true; shift ;;
         --dense)
             USE_DENSE=true
@@ -477,6 +484,12 @@ start_slam_node() {
     log_info "启动 Adaptive-LIO 节点..."
     log_info "配置文件: $(basename $CONFIG_FILE)"
     export ADAPTIVE_LIO_CONFIG="$CONFIG_FILE"
+    if [[ "$USE_CUDA" == true ]]; then
+        export ADAPTIVE_LIO_USE_CUDA=1
+        log_info "CUDA 加速已请求 (若未使用 CUDA 版编译或无 GPU，节点会自动回退 CPU)"
+    else
+        export ADAPTIVE_LIO_USE_CUDA=0
+    fi
     
     # dense 模式：通过环境变量启用
     if [[ "$USE_DENSE" == true ]]; then
@@ -552,6 +565,7 @@ show_status() {
     echo -e "  配置文件:   $(basename $CONFIG_FILE)"
     [[ "$USE_ORIN" == true ]] && echo -e "  模式:       ${YELLOW}Orin NX 优化模式${NC}"
     [[ "$USE_ORIN_NANO" == true ]] && echo -e "  模式:       ${YELLOW}Orin Nano 极限优化模式${NC}"
+    echo -e "  CUDA加速:   $([ "$USE_CUDA" == true ] && echo "${GREEN}启用${NC}" || echo "禁用")"
     echo -e "  Livox驱动:  $([ "$USE_DRIVER" == true ] && echo "启用" || echo "禁用")"
     echo -e "  RViz2:      $([ "$USE_RVIZ" == true ] && echo "启用" || echo "禁用")"
     if [[ "$USE_DENSE" == true ]]; then
@@ -702,6 +716,21 @@ else
 fi
 echo ""
 
+echo -e "${CYAN}[CUDA/GPU 加速 (可选)]${NC}"
+if [[ -x "$SDK_DIR/bin/adaptive_lio_node" ]]; then
+    if ldd "$SDK_DIR/bin/adaptive_lio_node" 2>/dev/null | grep -q "libcudart"; then
+        check_pass "二进制已链接 CUDA runtime，可使用 ./run.sh --cuda"
+        if [[ -e /dev/nvhost-gpu || -e /dev/nvidia0 ]] || command -v nvidia-smi &>/dev/null; then
+            check_pass "检测到 NVIDIA GPU 设备"
+        else
+            check_warn "未检测到 NVIDIA GPU 设备，--cuda 会自动回退 CPU"
+        fi
+    else
+        check_warn "当前 SDK 看起来是 CPU 版；如需 GPU 加速，请用 -DADAPTIVE_LIO_USE_CUDA=ON 重新编译后再打包"
+    fi
+fi
+echo ""
+
 echo -e "${CYAN}[Livox 驱动 (可选)]${NC}"
 LIVOX_WS="${LIVOX_WS_PATH:-$HOME/livox_ws}"
 if [[ -f "$LIVOX_WS/install/setup.bash" ]]; then
@@ -740,6 +769,7 @@ cat > "$OUTPUT_DIR/README.md" << READMEEOF
 - Ubuntu 22.04 LTS
 - ROS2 Humble
 - 系统库: libceres-dev libpcl-dev libgoogle-glog-dev libyaml-cpp-dev
+- 可选 CUDA/GPU: Jetson Orin 或 NVIDIA GPU；CUDA 版需在打包前用 \`-DADAPTIVE_LIO_USE_CUDA=ON\` 编译
 
 \`\`\`bash
 sudo apt install -y ros-humble-desktop libceres-dev libpcl-dev libgoogle-glog-dev libyaml-cpp-dev
@@ -755,19 +785,25 @@ source /opt/ros/humble/setup.bash
 # 2. 实时建图 (Orin NX)
 ./run.sh --orin --driver --no-rviz --map-path ~/map
 
-# 3. 实时建图 (Orin Nano 8GB)
+# 3. 实时建图 (Orin NX + CUDA 加速，需 CUDA 版二进制)
+./run.sh --orin --cuda --driver --no-rviz --map-path ~/map
+
+# 4. 实时建图 (Orin Nano 8GB)
 ./run.sh --orin-nano --driver --no-rviz --map-path ~/map
 
-# 4. 回放 rosbag
+# 5. 回放 rosbag
 ./run.sh --bag /path/to/data.db3 --map-path ~/map
 
-# 5. 实时建图 + 录包
+# 6. 回放 rosbag + CUDA 加速
+./run.sh --orin --cuda --bag /path/to/data.db3 --map-path ~/map
+
+# 7. 实时建图 + 录包
 ./run.sh --orin --driver --record-bag ~/bags --no-rviz --map-path ~/map
 
-# 6. Dense 模式（全分辨率 PCD）
+# 8. Dense 模式（全分辨率 PCD）
 ./run.sh --orin --dense --driver --no-rviz --map-path ~/map
 
-# 7. Dense 模式 + 2cm 体素降采样
+# 9. Dense 模式 + 2cm 体素降采样
 ./run.sh --orin --dense 0.02 --driver --no-rviz --map-path ~/map
 \`\`\`
 
@@ -779,6 +815,8 @@ source /opt/ros/humble/setup.bash
 | \`--no-rviz\` | 不启动 RViz2 |
 | \`--orin\` | Orin NX 优化配置 (16GB) |
 | \`--orin-nano\` | Orin Nano 极限优化配置 (8GB) |
+| \`--cuda\` | 启用 CUDA 加速路径（需 CUDA 版编译，失败自动回退 CPU） |
+| \`--no-cuda\` | 禁用 CUDA 加速路径（默认） |
 | \`--driver\` | 启动 Livox MID360 驱动 |
 | \`--dense [VOXEL]\` | Dense 模式（可选体素大小，见下文） |
 | \`--record-bag [PATH]\` | 录制 rosbag |
@@ -788,6 +826,32 @@ source /opt/ros/humble/setup.bash
 | \`--rate RATE\` | 播放速率 (默认: 1.0) |
 
 选项之间**顺序不限**。
+
+## CUDA/GPU 加速
+
+CUDA 模式当前加速体素降采样、地图保存/合并降采样和批量点坐标变换；Ceres 优化、ICP 邻域搜索、ESKF 与 ROS2 通信仍在 CPU 上执行。
+
+打包前需要先编译 CUDA 版：
+
+\`\`\`bash
+colcon build --symlink-install --packages-select adaptive_lio \\
+  --cmake-args \\
+    -DADAPTIVE_LIO_USE_CUDA=ON \\
+    -DCMAKE_CUDA_ARCHITECTURES=87 \\
+    -DCMAKE_BUILD_TYPE=Release
+
+./pack_sdk.sh --tar
+\`\`\`
+
+运行时显式打开 CUDA：
+
+\`\`\`bash
+./run.sh --orin --cuda --driver --no-rviz --map-path ~/map
+./run.sh --orin --cuda --bag /path/to/bag --map-path ~/map_cuda
+./run.sh --orin --no-cuda --bag /path/to/bag --map-path ~/map_cpu
+\`\`\`
+
+可用 \`./check_env.sh\` 查看当前 SDK 是否链接 CUDA runtime；如果二进制不是 CUDA 版，\`--cuda\` 会自动回退 CPU。
 
 ## 平台配置对比
 
@@ -875,6 +939,7 @@ CT-ICP 配准 (tracking map, 降采样, 快速)
 |------|---------|
 | 动态库找不到 | \`source /opt/ros/humble/setup.bash\` 然后 \`ldd bin/adaptive_lio_node \| grep 'not found'\` |
 | 节点启动失败 | 运行 \`./check_env.sh\` 检查架构匹配和依赖 |
+| \`--cuda\` 后仍像 CPU | 运行 \`./check_env.sh\`，确认二进制已链接 \`libcudart\` 且目标机有 NVIDIA GPU |
 | 帧处理慢 | 使用 \`--orin\` 或 \`--orin-nano\`; 检查 \`free -h\` swap 使用 |
 | 地图未保存 | Ctrl+C 后等待"清理完成"提示 (最多120秒)，不要多次 Ctrl+C |
 | Livox 驱动问题 | 设置 \`LIVOX_WS_PATH\` 或确保 \`~/livox_ws\` 存在 |
@@ -888,6 +953,11 @@ echo ""
 
 FILE_COUNT=$(find "$OUTPUT_DIR" -type f | wc -l)
 TOTAL_SIZE=$(du -sh "$OUTPUT_DIR" | cut -f1)
+if ldd "$OUTPUT_DIR/bin/adaptive_lio_node" 2>/dev/null | grep -q "libcudart"; then
+    CUDA_STATUS="CUDA runtime linked (--cuda available)"
+else
+    CUDA_STATUS="CPU build (use CUDA build before packing for --cuda)"
+fi
 
 echo -e "${CYAN}============================================${NC}"
 echo -e "${CYAN}  SDK 打包汇总${NC}"
@@ -897,6 +967,7 @@ echo -e "  输出目录:  $OUTPUT_DIR"
 echo -e "  架构:      $ARCH ($ARCH_LABEL)"
 echo -e "  文件数量:  $FILE_COUNT"
 echo -e "  总大小:    $TOTAL_SIZE"
+echo -e "  CUDA:      $CUDA_STATUS"
 echo ""
 echo -e "  ${GREEN}bin/${NC}      adaptive_lio_node ($(du -sh "$OUTPUT_DIR/bin/adaptive_lio_node" | cut -f1))"
 echo -e "  ${GREEN}config/${NC}   mapping_m.yaml, mapping_orin_nx.yaml, mapping_orin_nano.yaml"
